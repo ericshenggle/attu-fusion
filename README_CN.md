@@ -132,13 +132,13 @@ docker run -p 8000:3000 -e MILVUS_URL=localhost:19530 zilliz/attu:v2.5
 
 ### 本地启动本仓库
 
-环境要求：Node.js 20 或更高版本、npm；如果需要本地测试 Milvus，还需要 Docker。首次安装两个工作区的依赖：
+环境要求：Node.js 20 或更高版本、npm；如果需要本地测试 Milvus，还需要 Docker。首次克隆仓库或依赖锁文件更新后，安装前后端依赖：
 
 ```bash
 npm run install:all
 ```
 
-分别在两个终端启动后端和前端：
+执行 `npm --prefix server run lint` 可以检查后端代码。分别在两个终端启动后端和前端：
 
 ```bash
 # 终端 1

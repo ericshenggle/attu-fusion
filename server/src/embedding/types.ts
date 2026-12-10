@@ -1,9 +1,9 @@
 export type EmbeddingOutputType = 'dense' | 'sparse' | 'dense&sparse';
-export type SparseEmbedding = Array<{
+export type SparseEmbedding = {
   index: number;
   value: number;
   token?: string;
-}>;
+}[];
 export type EmbeddingVectors = {
   vector?: number[];
   sparseVector?: SparseEmbedding;

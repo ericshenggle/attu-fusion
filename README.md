@@ -138,13 +138,13 @@ This repository also includes Tencent Cloud VectorDB support. The normal Docker 
 
 ### Start this repository locally
 
-Requirements: Node.js 20 or later, npm, and (for Milvus local testing) Docker. Install the two workspaces once:
+Requirements: Node.js 20 or later, npm, and (for Milvus local testing) Docker. Install dependencies for both workspaces after cloning and whenever the lockfiles change:
 
 ```bash
 npm run install:all
 ```
 
-Start the API and web UI in two terminals:
+Run `npm --prefix server run lint` to check the server code. Start the API and web UI in two terminals:
 
 ```bash
 # terminal 1

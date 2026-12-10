@@ -189,10 +189,10 @@ export class TencentVectorDbUserPasswordDto extends TencentVectorDbUserDto {
   @IsString() @MinLength(8) @MaxLength(128) readonly password: string;
 }
 export class TencentVectorDbPrivilegesDto extends TencentVectorDbUserDto {
-  @IsArray() @ArrayMinSize(1) readonly privileges: Array<{
+  @IsArray() @ArrayMinSize(1) readonly privileges: {
     resource: string;
     actions: string[];
-  }>;
+  }[];
 }
 export class TencentVectorDbHybridSearchDto extends TencentVectorDbCollectionDto {
   @IsObject() readonly search: Record<string, unknown>;

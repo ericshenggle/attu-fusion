@@ -112,7 +112,7 @@ export type ProviderSearchDocumentsRequest = ProviderCollectionTarget & {
   readConsistency?: ProviderReadConsistency;
 };
 export type ProviderSearchDocumentsResult = {
-  documents: Array<Array<ProviderDocument & { score?: number }>>;
+  documents: (ProviderDocument & { score?: number })[][];
 };
 export type ProviderDeleteDocumentsRequest = ProviderCollectionTarget & {
   documentIds: string[];
@@ -141,14 +141,14 @@ export type ProviderIndexDropRequest = ProviderCollectionTarget & {
 export type ProviderUser = {
   user: string;
   createTime?: string;
-  privileges?: Array<{ resource: string; actions: string[] }>;
+  privileges?: { resource: string; actions: string[] }[];
 };
 export type ProviderUserRequest = { clientId: string; user: string };
 export type ProviderUserCreateRequest = ProviderUserRequest & {
   password: string;
 };
 export type ProviderUserPrivilegesRequest = ProviderUserRequest & {
-  privileges: Array<{ resource: string; actions: string[] }>;
+  privileges: { resource: string; actions: string[] }[];
 };
 export type ProviderUserListResult = { users: ProviderUser[] };
 export type ProviderHybridSearchRequest = ProviderCollectionTarget & {

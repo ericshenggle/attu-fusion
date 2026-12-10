@@ -35,7 +35,7 @@ describe('Embedding HTTP errors', () => {
       method: 'POST',
       url: '/api/v1/embedding/generate',
     } as Request;
-    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
       TransformResMiddleware(req, res as unknown as Response, jest.fn());
       ErrorMiddleware(

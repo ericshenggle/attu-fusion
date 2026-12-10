@@ -5,6 +5,8 @@
   "rules": {
     "trailing-comma": [false],
     "no-console": false,
+    // This TSLint rule uses originalKeywordKind, which TypeScript 5 removed.
+    "no-unnecessary-initializer": false,
     "max-classes-per-file": false,
     "variable-name": [false, "allow-leading-underscore"],
     "prefer-for-of": false,

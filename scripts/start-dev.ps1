@@ -5,15 +5,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$serverDir = Join-Path $root 'server'
 
 Write-Host 'Building the server...' -ForegroundColor Cyan
-npm --prefix (Join-Path $root 'server') run build
+npm.cmd --prefix $serverDir run build
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$server = Start-Process -FilePath 'npm' -ArgumentList '--prefix', (Join-Path $root 'server'), 'run', 'start:prod' -WorkingDirectory $root -PassThru
+$server = Start-Process -FilePath 'node.exe' -ArgumentList 'dist/src/app.js' -WorkingDirectory $serverDir -WindowStyle Hidden -PassThru
 try {
   Write-Host 'Attu server: http://127.0.0.1:3000' -ForegroundColor Green
   Write-Host "Attu client: http://${ClientHost}:$ClientPort" -ForegroundColor Green
-  npm --prefix (Join-Path $root 'client') run start '--' '--host' $ClientHost '--port' $ClientPort
+  npm.cmd --prefix (Join-Path $root 'client') run start '--' '--host' $ClientHost '--port' $ClientPort
+  exit $LASTEXITCODE
 }
 finally {
   if ($server -and -not $server.HasExited) {
