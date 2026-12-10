@@ -1,6 +1,9 @@
-import { NextFunction, Request, Response, Router } from 'express';
+import express, { NextFunction, Request, Response, Router } from 'express';
+import archiver from 'archiver';
+import HttpErrors from 'http-errors';
 import { dtoValidationMiddleware } from '../middleware/validation';
 import { CollectionsService } from './collections.service';
+import { receiveBackupArchive, removeBackupArchive } from '../backup/CollectionBackup';
 import {
   LoadCollectionReq,
   IndexType,
@@ -52,6 +55,78 @@ export class CollectionController {
 
     this.router.get('/index', this.describeIndex.bind(this));
 
+    this.router.get('/:name/backup', async (req, res, next) => {
+      const name = req.params?.name;
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(name)) {
+        next(HttpErrors(400, 'Invalid collection backup target.'));
+        return;
+      }
+      const archive = archiver('zip', { zlib: { level: 1 } });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${name}.attu-backup.zip"`
+      );
+      archive.on('error', error => {
+        if (res.headersSent) res.destroy(error);
+        else next(error);
+      });
+      archive.pipe(res);
+      try {
+        await this.collectionsService.exportCollectionBackup(
+          req.clientId,
+          name,
+          req.db_name,
+          archive
+        );
+        await archive.finalize();
+      } catch (error) {
+        archive.abort();
+        if (res.headersSent) res.destroy(error as Error);
+        else next(error);
+      }
+    });
+    this.router.post(
+      '/:name/restore',
+      receiveBackupArchive,
+      async (req, res, next) => {
+        const archivePath = res.locals.backupArchivePath as string | undefined;
+        try {
+          const name = req.params?.name;
+          if (!archivePath) throw HttpErrors(400, 'Upload a collection backup ZIP file.');
+          if (!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(name)) {
+            throw HttpErrors(400, 'Invalid target collection name.');
+          }
+          const shardsNumValue = req.query.shardsNum;
+          const replicaNumValue = req.query.replicaNum;
+          const shardsNum = typeof shardsNumValue === 'string' && /^\d+$/.test(shardsNumValue)
+            ? Number(shardsNumValue)
+            : NaN;
+          const replicaNum = typeof replicaNumValue === 'string' && /^\d+$/.test(replicaNumValue)
+            ? Number(replicaNumValue)
+            : NaN;
+          if (!Number.isSafeInteger(shardsNum) || shardsNum < 1) {
+            throw HttpErrors(400, 'A positive destination shard count is required.');
+          }
+          if (!Number.isSafeInteger(replicaNum) || replicaNum < 1) {
+            throw HttpErrors(400, 'A positive destination replica count is required.');
+          }
+          const result = await this.collectionsService.restoreCollectionBackup(
+            req.clientId,
+            name,
+            req.db_name,
+            shardsNum,
+            replicaNum,
+            archivePath
+          );
+          res.send(result);
+        } catch (error) {
+          next(error);
+        } finally {
+          await removeBackupArchive(archivePath);
+        }
+      }
+    );
     // get collection with index info
     this.router.get('/:name', this.describeCollection.bind(this));
     this.router.get(
@@ -97,6 +172,13 @@ export class CollectionController {
     this.router.put(
       '/:name/properties',
       this.setCollectionProperties.bind(this)
+    );
+
+    // Upload JSON bytes directly so large files are never parsed in the browser.
+    this.router.post(
+      '/:name/importFile',
+      express.raw({ type: 'application/octet-stream', limit: '256mb' }),
+      this.importJsonFile.bind(this)
     );
 
     // insert data
@@ -413,6 +495,35 @@ export class CollectionController {
           collection_name: name,
           db_name: req.db_name,
         }
+      );
+      res.send(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async importJsonFile(req: Request, res: Response, next: NextFunction) {
+    const name = req.params?.name;
+    const partitionName = req.query?.partition_name;
+    if (
+      typeof partitionName !== 'string' ||
+      !partitionName.trim() ||
+      partitionName.length > 255
+    ) {
+      next(HttpErrors(400, 'A valid partition_name is required.'));
+      return;
+    }
+    if (!Buffer.isBuffer(req.body)) {
+      next(HttpErrors(400, 'Upload a JSON file as application/octet-stream.'));
+      return;
+    }
+    try {
+      const result = await this.collectionsService.importJsonFile(
+        req.clientId,
+        name,
+        partitionName,
+        req.body,
+        req.db_name
       );
       res.send(result);
     } catch (error) {

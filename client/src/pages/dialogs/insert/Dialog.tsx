@@ -13,8 +13,7 @@ import DialogTemplate from '@/components/customDialog/DialogTemplate';
 import icons from '@/components/icons/Icons';
 import { PartitionService } from '@/http';
 import { rootContext } from '@/context';
-import { combineHeadsAndData, convertVectorFields } from '@/utils';
-import { FILE_MIME_TYPE } from '@/consts';
+import { combineHeadsAndData } from '@/utils';
 import InsertImport from './Import';
 import InsertPreview from './Preview';
 import InsertStatus from './Status';
@@ -22,7 +21,6 @@ import { InsertStatusEnum, InsertStepperEnum } from './consts';
 import { DataService } from '@/http';
 import type { InsertContentProps } from './Types';
 import type { Option } from '@/components/customSelector/Types';
-import type { InsertDataParam } from '@/pages/databases/collections/Types';
 
 /**
  * this component contains processes during insert
@@ -65,12 +63,10 @@ const InsertContainer: FC<InsertContentProps> = ({
   // uploaded file name
   const [fileName, setFileName] = useState<string>('');
   const [file, setFile] = useState<File | null>(null);
+  const isJsonFile = !!file && /\.json$/i.test(file.name);
 
   // uploaded csv data (type: string)
   const [csvData, setCsvData] = useState<any[]>([]);
-  const [jsonData, setJsonData] = useState<
-    Record<string, unknown> | undefined
-  >();
 
   // handle changed table heads
   const [tableHeads, setTableHeads] = useState<string[]>([]);
@@ -90,7 +86,7 @@ const InsertContainer: FC<InsertContentProps> = ({
        * 2. must upload a csv file
        */
       const selectValid = collectionValue !== '' && partitionValue !== '';
-      const uploadValid = csvData.length > 0 || typeof jsonData !== 'undefined';
+      const uploadValid = isJsonFile ? !!file : csvData.length > 0;
       const condition = selectValid && uploadValid;
       setNextDisabled(!condition);
     }
@@ -107,16 +103,21 @@ const InsertContainer: FC<InsertContentProps> = ({
     partitionValue,
     csvData,
     tableHeads,
-    jsonData,
+    file,
+    isJsonFile,
   ]);
 
   useEffect(() => {
+    if (isJsonFile || !previewData.length) {
+      setTableHeads([]);
+      return;
+    }
     const heads = isContainFieldNames
       ? previewData[0]
       : new Array(previewData[0].length).fill('');
 
     setTableHeads(heads);
-  }, [previewData, isContainFieldNames]);
+  }, [previewData, isContainFieldNames, isJsonFile]);
 
   // every time selected collection value change, partition options and default value will change
   const fetchPartition = useCallback(async () => {
@@ -264,74 +265,72 @@ const InsertContainer: FC<InsertContentProps> = ({
     return isContainAutoIdField;
   };
 
-  const handleUploadedData = (
-    content: string,
-    uploader: HTMLFormElement,
-    type: FILE_MIME_TYPE
-  ) => {
-    // if json, just parse json to object
-    if (type === FILE_MIME_TYPE.JSON) {
-      setJsonData(JSON.parse(content));
-      setCsvData([]);
-      return;
-    }
-    const { data } = parse(content);
-    // if uploaded csv contains heads, firstRowItems is the list of all heads
-    const [firstRowItems = []] = data as string[][];
+  const handleUploadFileChange = (selectedFile: File, uploader: HTMLInputElement) => {
+    setFile(selectedFile);
+    setCsvData([]);
+    setTableHeads([]);
 
-    const invalid = checkUploadFileValidation(firstRowItems);
-    if (invalid) {
-      // reset uploader value and filename
+    if (/\.json$/i.test(selectedFile.name)) return;
+
+    void selectedFile.text().then(content => {
+      const { data } = parse(content);
+      const [firstRowItems = []] = data as string[][];
+      if (checkUploadFileValidation(firstRowItems)) {
+        setFileName('');
+        setFile(null);
+        uploader.value = '';
+        return;
+      }
+      setCsvData(data);
+    }).catch(error => {
+      setInsertFailMsg(error instanceof Error ? error.message : String(error));
+      openSnackBar(insertTrans('invalidFile'), 'error');
       setFileName('');
       setFile(null);
-      uploader.value = null;
-      return;
-    }
-    setCsvData(data);
-    setJsonData(undefined);
+      uploader.value = '';
+    });
   };
 
   const handleInsertData = async () => {
-    const fields = schema
-      ? schema.fields
-      : collections.find(c => c.collection_name === collectionValue)?.schema
-          ?.fields;
-
-    // start loading
     setInsertStatus(InsertStatusEnum.loading);
-    // process data
-    const data =
-      typeof jsonData !== 'undefined'
-        ? convertVectorFields(jsonData, fields!)
-        : combineHeadsAndData(
-            tableHeads,
-            isContainFieldNames ? csvData.slice(1) : csvData,
-            fields!
-          );
-
-    // Set the number of records being imported
-    setImportingCount(data.length);
-
-    const param: InsertDataParam = {
-      partition_name: partitionValue,
-      fields_data: data,
-    };
-
+    setInsertFailMsg('');
     try {
-      const inserted = await DataService.insertData(collectionValue, param);
-      if (inserted.status.error_code !== 'Success') {
-        setInsertFailMsg(inserted.status.reason);
-        setInsertStatus(InsertStatusEnum.error);
+      if (isJsonFile && file) {
+        const result = await DataService.importJsonFile(
+          collectionValue,
+          partitionValue,
+          file
+        );
+        setImportingCount(result.insertCount);
       } else {
-        await DataService.flush(collectionValue);
-        // update collections
-        await onInsert(collectionValue);
-        setInsertStatus(InsertStatusEnum.success);
+        const fields = schema
+          ? schema.fields
+          : collections.find(c => c.collection_name === collectionValue)?.schema
+              ?.fields;
+        if (!fields) throw new Error('Collection schema is unavailable.');
+        const data = combineHeadsAndData(
+          tableHeads,
+          isContainFieldNames ? csvData.slice(1) : csvData,
+          fields
+        );
+        setImportingCount(data.length);
+        const inserted = await DataService.insertData(collectionValue, {
+          partition_name: partitionValue,
+          fields_data: data,
+        });
+        if (inserted.status.error_code !== 'Success') {
+          throw new Error(inserted.status.reason || 'Import failed.');
+        }
       }
+
+      await DataService.flush(collectionValue);
+      await onInsert(collectionValue);
+      setInsertStatus(InsertStatusEnum.success);
     } catch (err: any) {
-      // back to import step
-      setInsertStatus(InsertStatusEnum.init);
-      setActiveStep(InsertStepperEnum.import);
+      setInsertFailMsg(
+        err?.response?.data?.message || err?.message || String(err)
+      );
+      setInsertStatus(InsertStatusEnum.error);
     }
   };
 
@@ -340,27 +339,24 @@ const InsertContainer: FC<InsertContentProps> = ({
   };
 
   const handleNext = () => {
-    const isJSON = typeof jsonData !== 'undefined';
     switch (activeStep) {
       case InsertStepperEnum.import:
-        setActiveStep(activeStep => activeStep + (isJSON ? 2 : 1));
-        if (isJSON) {
-          handleInsertData();
+        if (isJsonFile) {
+          setActiveStep(InsertStepperEnum.status);
+          void handleInsertData();
+        } else {
+          setActiveStep(InsertStepperEnum.preview);
         }
         break;
       case InsertStepperEnum.preview:
-        setActiveStep(activeStep => activeStep + 1);
-        handleInsertData();
+        setActiveStep(InsertStepperEnum.status);
+        void handleInsertData();
         break;
       // default represent InsertStepperEnum.status
       default:
         handleCloseDialog();
         break;
     }
-  };
-
-  const handleUploadFileChange = (file: File, upload: HTMLFormElement) => {
-    setFile(file);
   };
 
   const handleBack = () => {
@@ -389,7 +385,6 @@ const InsertContainer: FC<InsertContentProps> = ({
             selectedPartition={partitionValue}
             handleCollectionChange={handleCollectionChange}
             handlePartitionChange={setPartitionValue}
-            handleUploadedData={handleUploadedData}
             handleUploadFileChange={handleUploadFileChange}
             fileName={fileName}
             setFileName={setFileName}
@@ -414,6 +409,7 @@ const InsertContainer: FC<InsertContentProps> = ({
             status={insertStatus}
             failMsg={insertFailMsg}
             importingCount={importingCount}
+            fileImport={isJsonFile}
           />
         );
     }

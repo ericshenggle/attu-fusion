@@ -20,6 +20,7 @@ import RenameCollectionDialog from '@/pages/dialogs/RenameCollectionDialog';
 import DuplicateCollectionDialog from '@/pages/dialogs/DuplicateCollectionDialog';
 import InsertDialog from '@/pages/dialogs/insert/Dialog';
 import { getLabelDisplayedRows } from '@/pages/search/Utils';
+import { CollectionService } from '@/http';
 import { LOADING_STATE } from '@/consts';
 import { formatNumber } from '@/utils';
 import Aliases from './Aliases';
@@ -51,8 +52,9 @@ const Collections = () => {
   const [selectedCollections, setSelectedCollections] = useState<
     CollectionObject[]
   >([]);
+  const [backupBusy, setBackupBusy] = useState(false);
 
-  const { setDialog } = useContext(rootContext);
+  const { setDialog, openSnackBar } = useContext(rootContext);
   const { t: collectionTrans } = useTranslation('collection');
   const { t: btnTrans } = useTranslation('btn');
   const { t: commonTrans } = useTranslation();
@@ -101,6 +103,22 @@ const Collections = () => {
         });
       },
       icon: 'add',
+    },
+    {
+      type: 'button',
+      btnVariant: 'text',
+      btnColor: 'secondary',
+      label: collectionTrans('downloadBackup'),
+      icon: 'download',
+      disabled: data => data.length !== 1 || backupBusy,
+      onClick: () => {
+        const target = selectedCollections[0];
+        if (!target || backupBusy) return;
+        setBackupBusy(true);
+        void CollectionService.downloadCollectionBackup(target.collection_name, database)
+          .catch(error => openSnackBar((error as Error).message, 'error'))
+          .finally(() => setBackupBusy(false));
+      },
     },
     {
       type: 'button',

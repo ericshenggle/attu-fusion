@@ -1,4 +1,5 @@
 import express, { NextFunction, Request, Response, Router } from 'express';
+import archiver from 'archiver';
 import HttpErrors from 'http-errors';
 import {
   TencentVectorDbCollectionDto,
@@ -23,6 +24,7 @@ import {
 } from './dto';
 import { dtoValidationMiddleware } from '../middleware/validation';
 import { getVectorDbProvider } from '../providers';
+import { receiveBackupArchive, removeBackupArchive } from '../backup/CollectionBackup';
 
 export class TencentVectorDbController {
   private readonly router = Router();
@@ -85,6 +87,88 @@ export class TencentVectorDbController {
       this.handle(req =>
         this.service.describeCollection({ ...req.body, clientId: req.clientId })
       )
+    );
+    this.router.get('/collections/backup', async (req, res, next) => {
+      const { database, collection } = req.query;
+      if (
+        typeof database !== 'string' ||
+        !database.trim() ||
+        database.length > 128 ||
+        typeof collection !== 'string' ||
+        !/^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(collection)
+      ) {
+        next(HttpErrors(400, 'Invalid collection backup target.'));
+        return;
+      }
+      const archive = archiver('zip', { zlib: { level: 1 } });
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${collection}.attu-backup.zip"`
+      );
+      archive.on('error', error => {
+        if (res.headersSent) res.destroy(error);
+        else next(error);
+      });
+      archive.pipe(res);
+      try {
+        await this.service.exportCollectionBackup(
+          { clientId: req.clientId, database, collection },
+          archive
+        );
+        await archive.finalize();
+      } catch (error) {
+        archive.abort();
+        if (res.headersSent) res.destroy(error as Error);
+        else next(error);
+      }
+    });
+    this.router.post(
+      '/collections/restore',
+      receiveBackupArchive,
+      async (req, res, next) => {
+        const archivePath = res.locals.backupArchivePath as string | undefined;
+        try {
+          const { database, collection } = req.query;
+          if (!archivePath) throw HttpErrors(400, 'Upload a collection backup ZIP file.');
+          if (
+            typeof database !== 'string' ||
+            !database.trim() ||
+            database.length > 128 ||
+            typeof collection !== 'string' ||
+            !/^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(collection)
+          ) {
+            throw HttpErrors(400, 'Invalid collection restore target.');
+          }
+          const shardNumValue = req.query.shardNum;
+          const replicaNumValue = req.query.replicaNum;
+          const shardNum = typeof shardNumValue === 'string' && /^\d+$/.test(shardNumValue)
+            ? Number(shardNumValue)
+            : NaN;
+          const replicaNum = typeof replicaNumValue === 'string' && /^\d+$/.test(replicaNumValue)
+            ? Number(replicaNumValue)
+            : NaN;
+          if (!Number.isInteger(shardNum) || shardNum < 1 || shardNum > 100) {
+            throw HttpErrors(400, 'A destination shard count from 1 to 100 is required.');
+          }
+          if (!Number.isSafeInteger(replicaNum) || replicaNum < 0) {
+            throw HttpErrors(400, 'A non-negative destination replica count is required.');
+          }
+          const result = await this.service.restoreCollectionBackup(
+            req.clientId,
+            database,
+            collection,
+            shardNum,
+            replicaNum,
+            archivePath
+          );
+          res.send(result);
+        } catch (error) {
+          next(error);
+        } finally {
+          await removeBackupArchive(archivePath);
+        }
+      }
     );
     this.router.post(
       '/collections/create',

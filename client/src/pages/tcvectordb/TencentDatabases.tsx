@@ -198,16 +198,27 @@ export default function TencentDatabases() {
     </Typography>
   );
   const actions = (item: TencentVectorDbCollection) => (
-    <Tooltip title={t('drop')}>
-      <IconButton
-        aria-label={`${t('drop')} ${item.collection}`}
-        color="error"
-        size="small"
-        onClick={() => openDrop(item)}
-      >
-        <icons.delete />
-      </IconButton>
-    </Tooltip>
+    <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+      <Tooltip title={t('downloadBackup')}>
+        <IconButton
+          aria-label={`${t('downloadBackup')} ${item.collection}`}
+          size="small"
+          onClick={() => void TencentVectorDbService.downloadCollectionBackup(item.database, item.collection).catch(e => setError(requestError(e)))}
+        >
+          <icons.download />
+        </IconButton>
+      </Tooltip>
+      <Tooltip title={t('drop')}>
+        <IconButton
+          aria-label={`${t('drop')} ${item.collection}`}
+          color="error"
+          size="small"
+          onClick={() => openDrop(item)}
+        >
+          <icons.delete />
+        </IconButton>
+      </Tooltip>
+    </Stack>
   );
 
   return (

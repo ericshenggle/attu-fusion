@@ -1,6 +1,8 @@
 import { LoadReplicaReq } from '@/pages/databases/collections/Types';
 import { QueryParam } from '@/pages/databases/collections/data/Types';
 import BaseModel from './BaseModel';
+import { url } from './Axios';
+import { downloadCollectionBackup } from '@/utils/CollectionBackup';
 import {
   ShowCollectionsType,
   CollectionFullObject,
@@ -51,6 +53,22 @@ export class CollectionService extends BaseModel {
 
   static createCollection(data: any) {
     return super.create<ResStatus>({ path: `collections`, data });
+  }
+
+  static restoreCollectionBackup(collectionName: string, file: File, shardsNum: number, replicaNum: number) {
+    return super.create<ResStatus>({
+      path: `/collections/${encodeURIComponent(collectionName)}/restore`,
+      data: file,
+      config: { timeout: 0, params: { shardsNum, replicaNum }, headers: { 'Content-Type': 'application/octet-stream' } },
+    });
+  }
+
+  static downloadCollectionBackup(collectionName: string, database: string) {
+    return downloadCollectionBackup(
+      `${url}/api/v1/collections/${encodeURIComponent(collectionName)}/backup`,
+      `${collectionName}.attu-backup.zip`,
+      { 'x-attu-database': database }
+    );
   }
 
   static dropCollection(collectionName: string) {

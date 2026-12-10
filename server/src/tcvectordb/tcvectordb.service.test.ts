@@ -1,4 +1,10 @@
 import axios from 'axios';
+import { createWriteStream } from 'fs';
+import { unlink } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { finished } from 'stream/promises';
+import archiver from 'archiver';
 import { jest, describe, it, expect, beforeEach } from '@jest/globals';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -41,6 +47,18 @@ const create: ProviderCreateCollectionRequest = {
     { fieldName: 'score', fieldType: 'double', indexType: 'filter' },
   ],
 };
+const createBackupArchive = async (entries: { name: string; content: string }[]) => {
+  const filePath = join(tmpdir(), `attu-tcvectordb-backup-test-${Date.now()}-${Math.random()}.zip`);
+  const archive = archiver('zip', { zlib: { level: 1 } });
+  const output = createWriteStream(filePath);
+  const completed = finished(output);
+  archive.pipe(output);
+  entries.forEach(entry => archive.append(entry.content, { name: entry.name }));
+  await archive.finalize();
+  await completed;
+  return filePath;
+};
+
 const databaseResponse = {
   data: {
     code: 0,
@@ -278,6 +296,81 @@ describe('Tencent VectorDB business workflow', () => {
     expect(request.mock.calls[1][0].data).not.toHaveProperty('clientId');
   });
 
+  it('exports vectors with every Tencent VectorDB document', async () => {
+    const exportedDocuments = [
+      { id: 'a', vector: [0.1, 0.2], sparse_vector: { '1': 0.5 }, text: 'alpha' },
+      { id: 'b', vector: [0.3, 0.4], sparse_vector: { '2': 0.7 }, text: 'beta' },
+    ];
+    const exportDetail = {
+      ...detail,
+      indexes: [
+        ...create.indexes,
+        { fieldName: 'sparse_vector', fieldType: 'sparseVector', indexType: 'SPARSE_INVERTED_INDEX' },
+      ],
+    };
+    request.mockResolvedValueOnce({ data: { code: 0, collection: exportDetail } });
+    request.mockResolvedValueOnce({ data: { code: 0, count: exportedDocuments.length } });
+    request.mockResolvedValueOnce({ data: { code: 0, documents: exportedDocuments } });
+    const archive = { append: jest.fn() };
+
+    await service.exportCollectionBackup(target, archive as any);
+
+    const collectionEntry = archive.append.mock.calls.find((call: any[]) => call[1].name === 'collection.json');
+    const exportedCollection = JSON.parse(collectionEntry![0] as string);
+    expect(exportedCollection).not.toHaveProperty('shardNum');
+    expect(exportedCollection).not.toHaveProperty('replicaNum');
+
+    const queryCall = request.mock.calls.find(call =>
+      call[0].url.endsWith('/document/query')
+    );
+    expect(queryCall?.[0].data as any).toMatchObject({
+      query: { retrieveVector: true },
+    });
+    expect(archive.append).toHaveBeenCalledWith(
+      exportedDocuments.map(document => JSON.stringify(document) + '\n').join(''),
+      { name: 'data/part-000001.jsonl' }
+    );
+  });
+
+  it('restores with destination shard and replica settings instead of archived source settings', async () => {
+    const archivePath = await createBackupArchive([
+      {
+        name: 'manifest.json',
+        content: JSON.stringify({
+          format: 'attu-fusion-collection-backup',
+          version: 1,
+          provider: 'tcvectordb',
+          createdAt: new Date().toISOString(),
+          data: { format: 'jsonl', recordCount: 0, files: [] },
+        }),
+      },
+      {
+        name: 'collection.json',
+        content: JSON.stringify({ name: 'source', shardNum: 20, replicaNum: 8 }),
+      },
+      { name: 'indexes.json', content: JSON.stringify(create.indexes) },
+    ]);
+    request.mockResolvedValueOnce({ data: { code: 0, collections: [] } });
+
+    try {
+      await service.restoreCollectionBackup(
+        connection.clientId,
+        'attu_dev',
+        'restored',
+        4,
+        3,
+        archivePath
+      );
+      expect(request.mock.calls[2][0].data).toMatchObject({
+        collection: 'restored',
+        shardNum: 4,
+        replicaNum: 3,
+      });
+    } finally {
+      await unlink(archivePath);
+    }
+  });
+
   it('rejects misaligned query pages before contacting upstream', async () => {
     await expect(
       service.queryDocuments({ ...target, limit: 20, offset: 1 })
@@ -457,7 +550,7 @@ describe('Tencent VectorDB business workflow', () => {
   });
 
   it('validates malformed document request DTOs before dispatch', async () => {
-    const cases: Array<[new () => object, object, string[]]> = [
+    const cases: [new () => object, object, string[]][] = [
       [
         TencentVectorDbQueryDto,
         { limit: 0, offset: -1, documentIds: [], retrieveVector: 'yes' },

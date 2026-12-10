@@ -15,6 +15,21 @@ export class DataService extends BaseModel {
     });
   }
 
+  static importJsonFile(
+    collectionName: string,
+    partitionName: string,
+    file: File
+  ) {
+    return super.create<{ insertCount: number }>({
+      path: `/collections/${collectionName}/importFile`,
+      data: file,
+      config: {
+        params: { partition_name: partitionName },
+        headers: { 'Content-Type': 'application/octet-stream' },
+      },
+    });
+  }
+
   static insertData(collectionName: string, param: InsertDataParam) {
     return super.create<MutationResult>({
       path: `/collections/${collectionName}/insert`,

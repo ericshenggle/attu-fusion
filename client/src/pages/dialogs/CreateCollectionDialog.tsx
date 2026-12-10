@@ -1,4 +1,4 @@
-import { Box, Typography } from '@mui/material';
+import { Alert, Box, Button, TextField, Typography } from '@mui/material';
 import {
   FC,
   useContext,
@@ -69,6 +69,12 @@ const CreateCollectionDialog: FC<CollectionCreateProps> = ({ onCreate }) => {
   });
 
   const [fieldsValidation, setFieldsValidation] = useState(true);
+  const [backupMode, setBackupMode] = useState(false);
+  const [backupFile, setBackupFile] = useState<File>();
+  const [backupError, setBackupError] = useState('');
+  const [backupShardsNum, setBackupShardsNum] = useState(Number.NaN);
+  const [backupReplicaNum, setBackupReplicaNum] = useState(Number.NaN);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   // State for BM25 selection UI
   const [showBm25Selection, setShowBm25Selection] = useState<boolean>(false);
@@ -367,6 +373,31 @@ const CreateCollectionDialog: FC<CollectionCreateProps> = ({ onCreate }) => {
   // Import from json
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const handleBackupRestore = async () => {
+    if (!backupFile || !form.collection_name.trim()) return;
+    if (!Number.isSafeInteger(backupShardsNum) || backupShardsNum < 1 ||
+      !Number.isSafeInteger(backupReplicaNum) || backupReplicaNum < 1) {
+      setBackupError(collectionTrans('backupConfigRequired'));
+      return;
+    }
+    setBackupError('');
+    try {
+      await CollectionService.restoreCollectionBackup(
+        form.collection_name.trim(),
+        backupFile,
+        backupShardsNum,
+        backupReplicaNum
+      );
+      await fetchCollection(form.collection_name.trim());
+      openSnackBar(collectionTrans('backupRestoreSuccess'), 'success');
+      onCreate && onCreate(form.collection_name.trim());
+      handleCloseDialog();
+    } catch (error) {
+      const e = error as { response?: { data?: { message?: string } }; message?: string };
+      setBackupError(e.response?.data?.message || e.message || collectionTrans('backupRestoreFailed'));
+    }
+  };
+
   const handleImportClick = () => {
     fileInputRef.current?.click();
   };
@@ -414,13 +445,27 @@ const CreateCollectionDialog: FC<CollectionCreateProps> = ({ onCreate }) => {
   return (
     <DialogTemplate
       dialogClass="create-collection-dialog"
-      title={collectionTrans('createTitle', { name: form.collection_name })}
+      title={backupMode ? collectionTrans('restoreBackup') : collectionTrans('createTitle', { name: form.collection_name })}
       handleClose={() => {
         handleCloseDialog();
       }}
       leftActions={
         <>
           <button
+            type="button"
+            onClick={() => { setBackupMode(false); setBackupFile(undefined); }}
+            style={{ cursor: 'pointer', background: 'none', border: 'none', color: '#1976d2', marginRight: 12 }}
+          >
+            {btnTrans('create')}
+          </button>
+          <button
+            type="button"
+            onClick={() => { setBackupMode(true); setBackupError(''); }}
+            style={{ cursor: 'pointer', background: 'none', border: 'none', color: '#1976d2', marginRight: 12 }}
+          >
+            {collectionTrans('restoreBackup')}
+          </button>
+          {!backupMode && <button
             type="button"
             onClick={handleImportClick}
             style={{
@@ -431,7 +476,7 @@ const CreateCollectionDialog: FC<CollectionCreateProps> = ({ onCreate }) => {
             }}
           >
             {btnTrans('importFromJSON')}
-          </button>
+          </button>}
           <input
             ref={fileInputRef}
             type="file"
@@ -441,11 +486,43 @@ const CreateCollectionDialog: FC<CollectionCreateProps> = ({ onCreate }) => {
           />
         </>
       }
-      confirmLabel={btnTrans('create')}
-      handleConfirm={handleCreateCollection}
-      confirmDisabled={disabled || !fieldsValidation}
+      confirmLabel={backupMode ? collectionTrans('restoreBackup') : btnTrans('create')}
+      handleConfirm={backupMode ? handleBackupRestore : handleCreateCollection}
+      confirmDisabled={backupMode
+        ? (!backupFile || disabled || !Number.isSafeInteger(backupShardsNum) || backupShardsNum < 1 || !Number.isSafeInteger(backupReplicaNum) || backupReplicaNum < 1)
+        : (disabled || !fieldsValidation)}
       sx={{ width: 980 }}
     >
+      {backupMode ? (
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 420 }}>
+          <Typography variant="body2" color="text.secondary">{collectionTrans('backupHint')}</Typography>
+          <CustomInput type="text" textConfig={{ ...generalInfoConfigs[0] }} checkValid={checkIsValid} validInfo={validation} />
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 }}>
+            <TextField
+              size="small"
+              type="number"
+              label={collectionTrans('backupShardsNum')}
+              value={Number.isNaN(backupShardsNum) ? '' : backupShardsNum}
+              onChange={event => setBackupShardsNum(event.target.value === '' ? NaN : Number(event.target.value))}
+              inputProps={{ min: 1, step: 1 }}
+              required
+            />
+            <TextField
+              size="small"
+              type="number"
+              label={collectionTrans('backupReplicaNum')}
+              value={Number.isNaN(backupReplicaNum) ? '' : backupReplicaNum}
+              onChange={event => setBackupReplicaNum(event.target.value === '' ? NaN : Number(event.target.value))}
+              inputProps={{ min: 1, step: 1 }}
+              required
+            />
+          </Box>
+          <input ref={backupInputRef} type="file" accept=".zip,application/zip" hidden onChange={event => setBackupFile(event.target.files?.[0])} />
+          <Button variant="outlined" onClick={() => backupInputRef.current?.click()}>{collectionTrans('chooseBackup')}</Button>
+          {backupFile && <Typography variant="body2">{collectionTrans('backupSelected', { name: backupFile.name, size: (backupFile.size / 1024 / 1024).toFixed(1) + ' MB' })}</Typography>}
+          {backupError && <Alert severity="error">{backupError}</Alert>}
+        </Box>
+      ) : (
       <Box sx={{ display: 'flex', gap: 2, flexDirection: 'column' }}>
         <Box sx={{ display: 'flex', gap: 2, width: '100%' }}>
           {generalInfoConfigs.map(config => (
@@ -503,6 +580,7 @@ const CreateCollectionDialog: FC<CollectionCreateProps> = ({ onCreate }) => {
           collectionTrans={collectionTrans}
         />
       </Box>
+      )}
     </DialogTemplate>
   );
 };

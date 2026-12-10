@@ -12,6 +12,7 @@ const insertTrans = {
     `File size should be <256MB.`,
     `"Import File" only inserts new data; it doesn't support upsert.`,
   ],
+  invalidFile: 'Could not read the file. Check its format.',
   overSizeWarning: 'File data size should less than {{size}}MB',
   isContainFieldNames: 'First row contains field names?',
 
@@ -26,6 +27,7 @@ const insertTrans = {
   requiredFieldName: 'Field Name*',
 
   statusLoading: 'Importing your data... This may take a few minutes.',
+  uploadingFile: 'Uploading and validating file...',
   importingRecords:
     'Importing {{count}} records... This may take a few minutes.',
   statusSuccess: 'Import File Successfully!',

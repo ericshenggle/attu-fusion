@@ -15,7 +15,6 @@ const InsertImport: FC<InsertImportProps> = ({
   selectedPartition,
   handleCollectionChange,
   handlePartitionChange,
-  handleUploadedData,
   handleUploadFileChange,
   fileName,
   setFileName,
@@ -124,7 +123,6 @@ const InsertImport: FC<InsertImportProps> = ({
             disabled={!selectedCollection}
             disableTooltip={insertTrans('uploadFileDisableTooltip')}
             setFileName={setFileName}
-            handleUploadedData={handleUploadedData}
             maxSize={parseByte(`${INSERT_MAX_SIZE}m`)}
             overSizeWarning={insertTrans('overSizeWarning', {
               size: INSERT_MAX_SIZE,

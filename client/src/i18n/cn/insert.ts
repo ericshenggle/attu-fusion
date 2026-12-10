@@ -12,6 +12,7 @@ const insertTrans = {
     `文件大小不能超过 256MB。`,
     `"导入数据" 只会插入新数据，不支持 upsert。`,
   ],
+  invalidFile: '无法读取文件，请检查文件格式。',
   overSizeWarning: '文件数据大小应小于 {{size}}MB',
   isContainFieldNames: '第一行包含字段名？',
 
@@ -24,6 +25,7 @@ const insertTrans = {
   requiredFieldName: '字段名*',
 
   statusLoading: '您的数据正在导入中...可能需要几分钟.',
+  uploadingFile: '正在上传并校验文件...',
   importingRecords: '正在导入 {{count}} 条数据...可能需要几分钟.',
   statusSuccess: '数据导入成功！',
   statusError: '数据导入失败！',

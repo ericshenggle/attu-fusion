@@ -7,7 +7,12 @@ import failPath from '@/assets/imgs/insert/fail.png';
 import { InsertStatusEnum } from './consts';
 import Box from '@mui/material/Box';
 
-const InsertStatus: FC<InsertStatusProps> = ({ status, failMsg, importingCount }) => {
+const InsertStatus: FC<InsertStatusProps> = ({
+  status,
+  failMsg,
+  importingCount,
+  fileImport = false,
+}) => {
   const { t: insertTrans } = useTranslation('insert');
 
   const iconSx = {
@@ -49,7 +54,9 @@ const InsertStatus: FC<InsertStatusProps> = ({ status, failMsg, importingCount }
     <>
       <CircularProgress size={64} thickness={4} sx={{ marginBottom: 2 }} />
       <Typography variant="h5" sx={textSx}>
-        {insertTrans('importingRecords', { count: importingCount })}
+        {fileImport
+          ? insertTrans('uploadingFile')
+          : insertTrans('importingRecords', { count: importingCount })}
       </Typography>
     </>
   );

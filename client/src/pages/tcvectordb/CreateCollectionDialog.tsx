@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -43,6 +43,8 @@ export default function CreateCollectionDialog({
   const [description, setDescription] = useState('');
   const [shards, setShards] = useState(1);
   const [replicas, setReplicas] = useState(1);
+  const [restoreShards, setRestoreShards] = useState(Number.NaN);
+  const [restoreReplicas, setRestoreReplicas] = useState(Number.NaN);
   const [dimension, setDimension] = useState(768);
   const [indexType, setIndexType] = useState('HNSW');
   const [metric, setMetric] = useState('COSINE');
@@ -53,14 +55,18 @@ export default function CreateCollectionDialog({
     Array<{ key: string; name: string; type: string }>
   >([]);
   const [busy, setBusy] = useState(false);
+  const [backupMode, setBackupMode] = useState(false);
+  const [backupFile, setBackupFile] = useState<File>();
+  const backupInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState('');
   const validName = (value: string) =>
     /^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/.test(value);
   const validNumber = (value: number, min: number, max: number) =>
     Number.isInteger(value) && value >= min && value <= max;
   const fieldNames = fields.map(f => f.name);
-  const valid =
-    validName(name) &&
+  const valid = backupMode
+    ? validName(name) && !!backupFile && validNumber(restoreShards, 1, 100) && validNumber(restoreReplicas, 0, Number.MAX_SAFE_INTEGER)
+    : validName(name) &&
     description.length <= 256 &&
     validNumber(shards, 1, 100) &&
     validNumber(replicas, 0, Number.MAX_SAFE_INTEGER) &&
@@ -77,6 +83,23 @@ export default function CreateCollectionDialog({
     if (busy || !valid) return;
     setBusy(true);
     setError('');
+    if (backupMode && backupFile) {
+      try {
+        await TencentVectorDbService.restoreCollectionBackup({
+          database,
+          collection: name,
+          shardNum: restoreShards,
+          replicaNum: restoreReplicas,
+          file: backupFile,
+        });
+        onCreated(name);
+      } catch (e) {
+        setError(requestError(e));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     const indexes: ProviderIndex[] = [
       { fieldName: 'id', fieldType: 'string', indexType: 'primaryKey' },
       {
@@ -150,12 +173,29 @@ export default function CreateCollectionDialog({
           void create();
         }}
       >
-        <DialogTitle>{t('create')}</DialogTitle>
+        <DialogTitle>{backupMode ? t('restoreBackup') : t('create')}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            <Typography variant="body2" color="text.secondary">
-              Tencent VectorDB / {database}
-            </Typography>
+            <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+              <Typography variant="body2" color="text.secondary">Tencent VectorDB / {database}</Typography>
+              <Button size="small" onClick={() => { setBackupMode(v => !v); setBackupFile(undefined); setError(''); }}>
+                {backupMode ? t('create') : t('restoreBackup')}
+              </Button>
+            </Stack>
+            {backupMode ? (
+              <>
+                <Typography variant="body2" color="text.secondary">{t('backupHint')}</Typography>
+                <TextField size="small" label={t('name')} required autoFocus value={name} onChange={e => setName(e.target.value)} inputProps={{ maxLength: 128, pattern: '[a-zA-Z][a-zA-Z0-9_-]{0,127}' }} />
+                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 }}>
+                  {numberInput(t('restoreShards'), restoreShards, setRestoreShards, 1, 100)}
+                  {numberInput(t('restoreReplicas'), restoreReplicas, setRestoreReplicas, 0)}
+                </Box>
+                <input ref={backupInputRef} type="file" accept=".zip,application/zip" hidden onChange={e => setBackupFile(e.target.files?.[0])} />
+                <Button variant="outlined" onClick={() => backupInputRef.current?.click()}>{t('chooseBackup')}</Button>
+                {backupFile && <Typography variant="body2">{t('backupSelected', { name: backupFile.name, size: (backupFile.size / 1024 / 1024).toFixed(1) + ' MB' })}</Typography>}
+              </>
+            ) : (
+            <>
             <TextField
               size="small"
               label={t('name')}
@@ -335,6 +375,8 @@ export default function CreateCollectionDialog({
                 </Tooltip>
               </Box>
             ))}
+            </>
+            )}
             {error && (
               <Alert severity="error" sx={{ color: 'text.primary' }}>
                 {error}
@@ -347,7 +389,7 @@ export default function CreateCollectionDialog({
             {t('cancel')}
           </Button>
           <Button type="submit" variant="contained" disabled={busy || !valid}>
-            {busy ? t('creating') : t('create')}
+            {busy ? t('creating') : backupMode ? t('restoreBackup') : t('create')}
           </Button>
         </DialogActions>
       </Box>

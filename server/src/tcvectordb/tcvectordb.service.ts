@@ -1,4 +1,5 @@
 import axios from 'axios';
+import type { Archiver } from 'archiver';
 import HttpErrors from 'http-errors';
 import { LRUCache } from 'lru-cache';
 import {
@@ -33,6 +34,7 @@ import {
   ProviderUserListResult,
 } from '../providers/types';
 import { CLIENT_TTL } from '../utils/Const';
+import { BACKUP_BATCH_SIZE, BACKUP_FORMAT, BACKUP_VERSION, backupFileNames, jsonLine, readBackupArchive, readJsonLines } from '../backup/CollectionBackup';
 import { validateCollectionIndexes } from './validation';
 import {
   denseVectorIndex,
@@ -178,6 +180,163 @@ export class TencentVectorDbService implements VectorDbProvider {
     });
   }
 
+  async exportCollectionBackup(
+    request: ProviderCollectionTarget,
+    archive: Archiver
+  ) {
+    const collection = await this.describeCollection(request);
+    const countResult = await this.countDocuments(request);
+    const expectedCount = countResult.count;
+    if (!Number.isSafeInteger(expectedCount) || expectedCount < 0) {
+      throw HttpErrors(502, 'TCVectordb returned an invalid collection document count.');
+    }
+
+    const fileNames: string[] = [];
+    let actualCount = 0;
+    const pageSize = BACKUP_BATCH_SIZE;
+    const pages = Math.ceil(expectedCount / pageSize);
+    for (let page = 0; page < pages; page += 1) {
+      const result = await this.queryDocuments({
+        ...request,
+        limit: pageSize,
+        offset: page * pageSize,
+        retrieveVector: true,
+      });
+      const documents = result.documents;
+      if (!documents.length) break;
+      const vectorFields = (collection.indexes || [])
+        .filter(index => index.fieldType.toLowerCase().includes('vector'))
+        .map(index => index.fieldName);
+      const incompleteDocument = documents.find(document =>
+        vectorFields.some(field => !Object.prototype.hasOwnProperty.call(document, field))
+      );
+      if (incompleteDocument) {
+        throw HttpErrors(
+          502,
+          'TCVectordb omitted a vector field from backup results despite retrieveVector being enabled.'
+        );
+      }
+      actualCount += documents.length;
+      const fileName = backupFileNames(expectedCount, BACKUP_BATCH_SIZE)[page];
+      fileNames.push(fileName);
+      archive.append(documents.map(jsonLine).join(''), { name: fileName });
+    }
+    if (actualCount !== expectedCount) {
+      throw HttpErrors(
+        409,
+        `Collection changed during backup (expected ${expectedCount} documents, exported ${actualCount}). Retry the export.`
+      );
+    }
+
+    archive.append(JSON.stringify({
+      name: collection.collection,
+      description: collection.description,
+    }, null, 2), { name: 'collection.json' });
+    archive.append(JSON.stringify(collection.indexes || [], null, 2), { name: 'indexes.json' });
+    archive.append(JSON.stringify({
+      format: BACKUP_FORMAT,
+      version: BACKUP_VERSION,
+      provider: 'tcvectordb',
+      createdAt: new Date().toISOString(),
+      data: { format: 'jsonl', recordCount: actualCount, files: fileNames },
+    }, null, 2), { name: 'manifest.json' });
+  }
+
+  async restoreCollectionBackup(
+    clientId: string,
+    database: string,
+    collectionName: string,
+    shardNum: number,
+    replicaNum: number,
+    archivePath: string
+  ) {
+    if (!Number.isInteger(shardNum) || shardNum < 1 || shardNum > 100) {
+      throw HttpErrors(400, 'Shard count must be an integer from 1 to 100.');
+    }
+    if (!Number.isSafeInteger(replicaNum) || replicaNum < 0) {
+      throw HttpErrors(400, 'Replica count must be a non-negative integer.');
+    }
+    const session = this.getSession(clientId);
+    const { manifest, entries } = await readBackupArchive(archivePath, 'tcvectordb');
+    const source = manifest.collection;
+    if (!Array.isArray(source.indexes)) {
+      throw HttpErrors(400, 'Tencent VectorDB backup is missing its index metadata.');
+    }
+    const indexes = validateCollectionIndexes(source.indexes);
+    const existing = await this.listCollections({ clientId, database });
+    if (existing.some(item => item.collection === collectionName)) {
+      throw HttpErrors(409, `Collection already exists: ${collectionName}.`);
+    }
+
+    await this.createCollection({
+      clientId,
+      database,
+      collection: collectionName,
+      shardNum,
+      replicaNum,
+      description: source.description,
+      indexes,
+    });
+    let created = true;
+    try {
+      const initialIvf = indexes.some(
+        index => index.fieldType.toLowerCase().includes('vector') &&
+          index.indexType.toUpperCase().startsWith('IVF')
+      );
+      let batch: any[] = [];
+      let restoredCount = 0;
+      for (const entry of entries) {
+        for await (const document of readJsonLines(entry)) {
+          batch.push(document);
+          restoredCount += 1;
+          if (batch.length >= 500) {
+            await this.upsertDocuments({
+              clientId,
+              database,
+              collection: collectionName,
+              documents: batch,
+              buildIndex: !initialIvf,
+            });
+            batch = [];
+          }
+        }
+      }
+      if (batch.length) {
+        await this.upsertDocuments({
+          clientId,
+          database,
+          collection: collectionName,
+          documents: batch,
+          buildIndex: !initialIvf,
+        });
+      }
+      if (restoredCount !== manifest.data.recordCount) {
+        throw HttpErrors(400, 'Backup document count does not match its manifest.');
+      }
+      if (initialIvf) {
+        for (const index of indexes.filter(
+          item => item.fieldType.toLowerCase().includes('vector') &&
+            item.indexType.toUpperCase().startsWith('IVF')
+        )) {
+          await this.rebuildIndex({
+            clientId,
+            database,
+            collection: collectionName,
+            fieldName: index.fieldName,
+          });
+        }
+      }
+      created = false;
+      return { code: 0, affectedCount: restoredCount };
+    } catch (error) {
+      if (created) {
+        await this.dropCollection({ clientId, database, collection: collectionName }).catch(
+          (_error: unknown): undefined => undefined
+        );
+      }
+      throw error;
+    }
+  }
   async dropCollection(
     request: ProviderCollectionTarget
   ): Promise<ProviderMutationResponse> {

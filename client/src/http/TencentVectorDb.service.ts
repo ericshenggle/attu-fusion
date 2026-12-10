@@ -1,4 +1,6 @@
 import BaseModel from './BaseModel';
+import { url } from './Axios';
+import { downloadCollectionBackup } from '@/utils/CollectionBackup';
 import type { AuthObject, DatabaseObject } from '@server/types';
 import type {
   ProviderConnectRequest,
@@ -78,6 +80,33 @@ export class TencentVectorDbService extends BaseModel {
       path: '/tcvectordb/collections/create',
       data,
     });
+  }
+
+  static restoreCollectionBackup(data: {
+    database: string;
+    collection: string;
+    shardNum: number;
+    replicaNum: number;
+    file: File;
+  }) {
+    const { file, database, collection, shardNum, replicaNum } = data;
+    return super.create<ProviderMutationResponse>({
+      path: '/tcvectordb/collections/restore',
+      data: file,
+      config: {
+        timeout: 0,
+        params: { database, collection, shardNum, replicaNum },
+        headers: { 'Content-Type': 'application/octet-stream' },
+      },
+    });
+  }
+
+  static downloadCollectionBackup(database: string, collection: string) {
+    const query = new URLSearchParams({ database, collection });
+    return downloadCollectionBackup(
+      `${url}/api/v1/tcvectordb/collections/backup?${query}`,
+      `${collection}.attu-backup.zip`
+    );
   }
 
   static dropCollection(data: CollectionTarget) {

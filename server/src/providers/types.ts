@@ -1,3 +1,5 @@
+import type { Archiver } from 'archiver';
+
 export type VectorDbProviderName = 'milvus' | 'tcvectordb';
 
 export type ProviderConnectionRequest = {
@@ -181,6 +183,18 @@ export interface VectorDbProvider {
   ): Promise<ProviderCollection>;
   createCollection(
     request: ProviderCreateCollectionRequest
+  ): Promise<ProviderMutationResponse>;
+  exportCollectionBackup(
+    request: ProviderCollectionTarget,
+    archive: Archiver
+  ): Promise<void>;
+  restoreCollectionBackup(
+    clientId: string,
+    database: string,
+    collection: string,
+    shardNum: number,
+    replicaNum: number,
+    archivePath: string
   ): Promise<ProviderMutationResponse>;
   dropCollection(
     request: ProviderCollectionTarget

@@ -45,6 +45,16 @@ const collectionTrans = {
   modifyReplicaTooltip: 'Modify Replica Number',
 
   // create dialog
+  restoreBackup: 'Restore full backup',
+  chooseBackup: 'Choose backup ZIP',
+  backupSelected: 'Selected: {{name}} ({{size}})',
+  backupHint: 'The collection schema and indexes are recreated from the backup, then documents are imported in batches. Enter shard and replica counts for the destination database.',
+  backupShardsNum: 'Destination shard count',
+  backupReplicaNum: 'Destination replica count',
+  backupConfigRequired: 'Enter valid destination shard and replica counts (at least 1).',
+  downloadBackup: 'Export full collection backup',
+  backupRestoreSuccess: 'Collection backup restored successfully',
+  backupRestoreFailed: 'Collection backup restore failed',
   createTitle: 'Create Collection {{name}}',
   idAndVectorFields: 'Primary Key, Vector Fields',
   scalarFields: 'Scalar Fields',

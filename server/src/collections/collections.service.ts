@@ -33,6 +33,8 @@ import {
   ErrorCode,
 } from '@zilliz/milvus2-sdk-node';
 import { Parser } from '@json2csv/plainjs';
+import HttpErrors from 'http-errors';
+import type { Archiver } from 'archiver';
 import {
   findKeyValue,
   getKeyValueListFromJsonString,
@@ -58,6 +60,17 @@ import {
   DescribeIndexRes,
 } from '../types';
 import { clientCache } from '../app';
+
+const milvusStatus = (result: any) => result?.status || result;
+import { parseMilvusJsonImport } from './import.validation';
+import {
+  BACKUP_BATCH_SIZE,
+  BACKUP_FORMAT,
+  BACKUP_VERSION,
+  jsonLine,
+  readBackupArchive,
+  readJsonLines,
+} from '../backup/CollectionBackup';
 import { clients } from '../socket';
 import { WS_EVENTS } from '../utils';
 
@@ -283,6 +296,422 @@ export class CollectionsService {
     return { rowCount: Number(count) } as CountObject;
   }
 
+  async importJsonFile(
+    clientId: string,
+    collectionName: string,
+    partitionName: string,
+    content: Buffer,
+    dbName?: string
+  ) {
+    const collection = await this.describeUnformattedCollection(
+      clientId,
+      collectionName,
+      dbName
+    );
+    const rows = parseMilvusJsonImport(content, collection.schema.fields);
+    const result = await this.insert(clientId, {
+      collection_name: collectionName,
+      partition_name: partitionName,
+      db_name: dbName,
+      fields_data: rows,
+    });
+    if (milvusStatus(result).error_code !== ErrorCode.SUCCESS) {
+      throw HttpErrors(400, milvusStatus(result).reason || 'Milvus rejected imported data.');
+    }
+    return { insertCount: rows.length };
+  }
+
+  async exportCollectionBackup(
+    clientId: string,
+    collectionName: string,
+    dbName: string | undefined,
+    archive: Archiver
+  ) {
+    const { milvusClient } = clientCache.get(clientId);
+    const described = await milvusClient.describeCollection({
+      collection_name: collectionName,
+      db_name: dbName,
+    });
+    if (described.status?.error_code !== ErrorCode.SUCCESS) {
+      throw HttpErrors(400, described.status?.reason || 'Unable to describe collection.');
+    }
+    const indexes = await milvusClient.describeIndex({
+      collection_name: collectionName,
+      db_name: dbName,
+    });
+    if (indexes.status?.error_code !== ErrorCode.SUCCESS) {
+      throw HttpErrors(400, indexes.status?.reason || 'Unable to describe collection indexes.');
+    }
+
+    const loadState = await milvusClient.getLoadState({
+      collection_name: collectionName,
+      db_name: dbName,
+    });
+    const wasLoaded = loadState.state === LoadState.LoadStateLoaded;
+    if (!wasLoaded) {
+      const loadResult = await milvusClient.loadCollection({
+        collection_name: collectionName,
+        db_name: dbName,
+      });
+      if (milvusStatus(loadResult).error_code !== ErrorCode.SUCCESS) {
+        throw HttpErrors(400, milvusStatus(loadResult).reason || 'Unable to load collection for export.');
+      }
+    }
+
+    try {
+      const countResult = await milvusClient.count({
+        collection_name: collectionName,
+        db_name: dbName,
+      });
+      if (countResult.status?.error_code !== ErrorCode.SUCCESS) {
+        throw HttpErrors(400, countResult.status?.reason || 'Unable to count collection rows.');
+      }
+      const expectedCount = Number(countResult.data);
+      if (!Number.isSafeInteger(expectedCount) || expectedCount < 0) {
+        throw HttpErrors(502, 'Milvus returned an invalid collection row count.');
+      }
+
+      const isPartitionKeyCollection = described.schema.fields.some(
+        field => field.is_partition_key
+      );
+      const sourcePartitions: {
+        name: string;
+        recordCount: number;
+        files: string[];
+      }[] | undefined = isPartitionKeyCollection ? undefined : [];
+      const partitionsToExport: { name?: string; recordCount: number }[] = [];
+      if (sourcePartitions) {
+        const partitionResult = await milvusClient.listPartitions({
+          collection_name: collectionName,
+          db_name: dbName,
+        });
+        if (milvusStatus(partitionResult).error_code !== ErrorCode.SUCCESS) {
+          throw HttpErrors(400, milvusStatus(partitionResult).reason || 'Unable to list collection partitions.');
+        }
+        let partitionRowCount = 0;
+        for (const name of partitionResult.partition_names || []) {
+          const stats = await milvusClient.getPartitionStatistics({
+            collection_name: collectionName,
+            partition_name: name,
+            db_name: dbName,
+          });
+          if (milvusStatus(stats).error_code !== ErrorCode.SUCCESS) {
+            throw HttpErrors(400, milvusStatus(stats).reason || `Unable to count partition ${name}.`);
+          }
+          const rawRowCount = stats.data?.row_count ??
+            stats.stats?.find(item => item.key === 'row_count')?.value;
+          const recordCount = Number(rawRowCount);
+          if (!Number.isSafeInteger(recordCount) || recordCount < 0) {
+            throw HttpErrors(502, `Milvus returned an invalid row count for partition ${name}.`);
+          }
+          partitionRowCount += recordCount;
+          sourcePartitions.push({ name, recordCount, files: [] });
+          partitionsToExport.push({ name, recordCount });
+        }
+        if (partitionRowCount !== expectedCount) {
+          throw HttpErrors(
+            409,
+            `Partition row counts (${partitionRowCount}) do not match collection count (${expectedCount}). Retry the export.`
+          );
+        }
+      } else {
+        partitionsToExport.push({ recordCount: expectedCount });
+      }
+
+      const files: string[] = [];
+      let actualCount = 0;
+      for (let partitionIndex = 0; partitionIndex < partitionsToExport.length; partitionIndex += 1) {
+        const partition = partitionsToExport[partitionIndex];
+        const partitionFiles: string[] = [];
+        let partitionCount = 0;
+        let currentRows: Record<string, unknown>[] = [];
+        const appendBatch = () => {
+          if (!currentRows.length) return;
+          const file = `data/part-${String(files.length + 1).padStart(6, '0')}.jsonl`;
+          archive.append(currentRows.map(jsonLine).join(''), { name: file });
+          files.push(file);
+          partitionFiles.push(file);
+          currentRows = [];
+        };
+        if (partition.recordCount > 0) {
+          const iterator = await milvusClient.queryIterator({
+            collection_name: collectionName,
+            db_name: dbName,
+            output_fields: ['*'],
+            ...(partition.name ? { partition_names: [partition.name] } : {}),
+            limit: partition.recordCount,
+            batchSize: BACKUP_BATCH_SIZE,
+          });
+          for await (const batch of iterator as AsyncIterable<Record<string, unknown>[]>) {
+            if (!Array.isArray(batch)) continue;
+            for (const row of batch) {
+              currentRows.push(row);
+              partitionCount += 1;
+              actualCount += 1;
+              if (currentRows.length === BACKUP_BATCH_SIZE) appendBatch();
+            }
+          }
+          appendBatch();
+        }
+        if (partitionCount !== partition.recordCount) {
+          throw HttpErrors(
+            409,
+            `Partition ${partition.name || '(all)'} changed during backup (expected ${partition.recordCount} rows, exported ${partitionCount}). Retry the export.`
+          );
+        }
+        if (sourcePartitions) sourcePartitions[partitionIndex].files = partitionFiles;
+      }
+      if (actualCount !== expectedCount) {
+        throw HttpErrors(
+          409,
+          `Collection changed during backup (expected ${expectedCount} rows, exported ${actualCount}). Retry the export.`
+        );
+      }
+      const props = Object.fromEntries(
+        (described.properties || []).map(pair => [pair.key, pair.value])
+      );
+      const indexDescriptions = (indexes.index_descriptions || []).map(index => ({
+        field_name: index.field_name,
+        index_name: index.index_name,
+        extra_params: Object.fromEntries(
+          (index.params || []).map(param => [param.key, param.value])
+        ),
+      }));
+      archive.append(JSON.stringify({
+        name: collectionName,
+        description: described.schema.description,
+        schema: described.schema,
+        consistency_level: described.consistency_level,
+        properties: props,
+        num_partitions: described.num_partitions,
+        ...(sourcePartitions ? { partitions: sourcePartitions } : {}),
+      }, null, 2), { name: 'collection.json' });
+      archive.append(JSON.stringify(indexDescriptions, null, 2), { name: 'indexes.json' });
+      archive.append(JSON.stringify({
+        format: BACKUP_FORMAT,
+        version: BACKUP_VERSION,
+        provider: 'milvus',
+        createdAt: new Date().toISOString(),
+        data: { format: 'jsonl', recordCount: actualCount, files },
+      }, null, 2), { name: 'manifest.json' });
+    } finally {
+      if (!wasLoaded) {
+        await milvusClient.releaseCollection({
+          collection_name: collectionName,
+          db_name: dbName,
+        }).catch((_error: unknown): undefined => undefined);
+      }
+    }
+  }
+
+  async restoreCollectionBackup(
+    clientId: string,
+    collectionName: string,
+    dbName: string | undefined,
+    shardNum: number,
+    replicaNum: number,
+    archivePath: string
+  ) {
+    if (!Number.isSafeInteger(shardNum) || shardNum < 1) {
+      throw HttpErrors(400, 'Shard count must be a positive integer.');
+    }
+    if (!Number.isSafeInteger(replicaNum) || replicaNum < 1) {
+      throw HttpErrors(400, 'Replica count must be a positive integer.');
+    }
+    const { milvusClient } = clientCache.get(clientId);
+    const { manifest, entries } = await readBackupArchive(archivePath, 'milvus');
+    const source = manifest.collection;
+    const schema = source.schema;
+    if (
+      !Array.isArray(schema?.fields) ||
+      schema.fields.length === 0 ||
+      !Array.isArray(source.indexes) ||
+      !Array.isArray(manifest.data.files)
+    ) {
+      throw HttpErrors(400, 'Milvus backup is missing its schema or index metadata.');
+    }
+    const exists = await milvusClient.hasCollection({
+      collection_name: collectionName,
+      db_name: dbName,
+    });
+    if (exists.value) {
+      throw HttpErrors(409, `Collection already exists: ${collectionName}.`);
+    }
+
+    const fields = schema.fields.map((field: any) => {
+      const typeParams = Object.fromEntries(
+        (field.type_params || []).map((param: any) => [param.key, param.value])
+      );
+      return {
+        name: field.name,
+        description: field.description,
+        data_type: field.data_type,
+        ...(field.element_type ? { element_type: field.element_type } : {}),
+        is_primary_key: field.is_primary_key,
+        is_partition_key: field.is_partition_key,
+        is_clustering_key: field.is_clustering_key,
+        autoID: field.autoID,
+        nullable: field.nullable,
+        ...(field.default_value !== undefined
+          ? { default_value: field.default_value }
+          : {}),
+        ...typeParams,
+      };
+    });
+    const primaryField = fields.find((field: any) => field.is_primary_key);
+    const createRequest: CreateCollectionReq = {
+      collection_name: collectionName,
+      db_name: dbName,
+      fields,
+      description: source.description || schema.description,
+      shards_num: shardNum,
+      num_partitions: source.num_partitions
+        ? Number(source.num_partitions)
+        : undefined,
+      consistency_level: source.consistency_level,
+      enable_dynamic_field: !!schema.enable_dynamic_field,
+      functions: schema.functions || [],
+      properties: {
+        ...(source.properties || {}),
+        ...(primaryField?.autoID ? { allow_insert_auto_id: true } : {}),
+      },
+      ...(fields.find((field: any) => field.is_partition_key)
+        ? {
+            partition_key_field: fields.find(
+              (field: any) => field.is_partition_key
+            ).name,
+          }
+        : {}),
+    } as CreateCollectionReq;
+
+    const createResult = await this.createCollection(clientId, createRequest);
+    if (milvusStatus(createResult).error_code !== ErrorCode.SUCCESS) {
+      throw HttpErrors(400, milvusStatus(createResult).reason || 'Unable to create collection.');
+    }
+    let created = true;
+    try {
+      const isPartitionKeyCollection = fields.some((field: any) => field.is_partition_key);
+      const sourcePartitions = Array.isArray(source.partitions) && !isPartitionKeyCollection
+        ? source.partitions as { name: string; recordCount: number; files: string[] }[]
+        : undefined;
+      const entriesByName = new Map(entries.map(entry => [entry.path, entry]));
+      if (sourcePartitions?.length) {
+        const partitionResult = await milvusClient.listPartitions({
+          collection_name: collectionName,
+          db_name: dbName,
+        });
+        if (milvusStatus(partitionResult).error_code !== ErrorCode.SUCCESS) {
+          throw HttpErrors(400, milvusStatus(partitionResult).reason || 'Unable to list restored collection partitions.');
+        }
+        const targetPartitions = new Set(partitionResult.partition_names || []);
+        for (const partition of sourcePartitions) {
+          if (targetPartitions.has(partition.name)) continue;
+          const createPartition = await milvusClient.createPartition({
+            collection_name: collectionName,
+            partition_name: partition.name,
+            db_name: dbName,
+          });
+          if (milvusStatus(createPartition).error_code !== ErrorCode.SUCCESS) {
+            throw HttpErrors(400, milvusStatus(createPartition).reason || `Unable to restore partition ${partition.name}.`);
+          }
+          targetPartitions.add(partition.name);
+        }
+      }
+
+      const dataGroups = sourcePartitions
+        ? sourcePartitions.map(partition => ({
+            partitionName: partition.name,
+            expectedCount: partition.recordCount,
+            entries: partition.files.map(file => entriesByName.get(file)!),
+          }))
+        : [{
+            partitionName: undefined as string | undefined,
+            expectedCount: manifest.data.recordCount,
+            entries,
+          }];
+      let restoredCount = 0;
+      for (const group of dataGroups) {
+        let batch: Record<string, unknown>[] = [];
+        let partitionRestoredCount = 0;
+        for (const entry of group.entries) {
+          for await (const row of readJsonLines(entry)) {
+            batch.push(row);
+            restoredCount += 1;
+            partitionRestoredCount += 1;
+            if (batch.length >= BACKUP_BATCH_SIZE) {
+              const result = await this.insert(clientId, {
+                collection_name: collectionName,
+                db_name: dbName,
+                ...(group.partitionName ? { partition_name: group.partitionName } : {}),
+                fields_data: batch,
+              });
+              if (milvusStatus(result).error_code !== ErrorCode.SUCCESS) {
+                throw HttpErrors(400, milvusStatus(result).reason || 'Milvus rejected backup data.');
+              }
+              batch = [];
+            }
+          }
+        }
+        if (batch.length) {
+          const result = await this.insert(clientId, {
+            collection_name: collectionName,
+            db_name: dbName,
+            ...(group.partitionName ? { partition_name: group.partitionName } : {}),
+            fields_data: batch,
+          });
+          if (milvusStatus(result).error_code !== ErrorCode.SUCCESS) {
+            throw HttpErrors(400, milvusStatus(result).reason || 'Milvus rejected backup data.');
+          }
+        }
+        if (partitionRestoredCount !== group.expectedCount) {
+          throw HttpErrors(400, `Backup row count does not match partition ${group.partitionName || '(all)'}.`);
+        }
+      }
+      if (restoredCount !== manifest.data.recordCount) {
+        throw HttpErrors(400, 'Backup row count does not match its manifest.');
+      }
+
+      const flush = await milvusClient.flushSync({
+        collection_names: [collectionName],
+        db_name: dbName,
+      } as any);
+      if (flush.status?.error_code !== ErrorCode.SUCCESS) {
+        throw HttpErrors(400, flush.status?.reason || 'Unable to flush restored data.');
+      }
+
+      for (const index of source.indexes) {
+        const result = await milvusClient.createIndex({
+          collection_name: collectionName,
+          db_name: dbName,
+          field_name: index.field_name,
+          index_name: index.index_name,
+          extra_params: index.extra_params,
+        } as any);
+        if (milvusStatus(result).error_code !== ErrorCode.SUCCESS) {
+          throw HttpErrors(400, milvusStatus(result).reason || `Unable to restore index for ${index.field_name}.`);
+        }
+      }
+      if (source.indexes.length) {
+        const load = await milvusClient.loadCollection({
+          collection_name: collectionName,
+          db_name: dbName,
+          replica_number: replicaNum,
+        });
+        if (milvusStatus(load).error_code !== ErrorCode.SUCCESS) {
+          throw HttpErrors(400, milvusStatus(load).reason || 'Unable to load restored collection.');
+        }
+      }
+      created = false;
+      return { ...createResult, importedCount: restoredCount };
+    } catch (error) {
+      if (created) {
+        await milvusClient
+          .dropCollection({ collection_name: collectionName, db_name: dbName })
+          .catch((_error: unknown): undefined => undefined);
+      }
+      throw error;
+    }
+  }
   async insert(clientId: string, data: InsertReq) {
     const { milvusClient } = clientCache.get(clientId);
     const BATCH_SIZE = 1000;

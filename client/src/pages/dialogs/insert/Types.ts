@@ -1,5 +1,4 @@
 import { Option } from '@/components/customSelector/Types';
-import { FILE_MIME_TYPE } from '@/consts';
 import type { PartitionData, CollectionObject } from '@server/types';
 import { SchemaObject } from '@server/types';
 import { InsertStatusEnum } from './consts';
@@ -35,13 +34,7 @@ export interface InsertImportProps {
   // optional if collection not selectable
   handleCollectionChange?: (collectionName: string) => void;
   handlePartitionChange: (partitionName: string) => void;
-  // handle uploaded data
-  handleUploadedData: (
-    data: string,
-    uploader: HTMLFormElement,
-    type: FILE_MIME_TYPE
-  ) => void;
-  handleUploadFileChange: (file: File, uploader: HTMLFormElement) => void;
+  handleUploadFileChange: (file: File, uploader: HTMLInputElement) => void;
   fileName: string;
   setFileName: (fileName: string) => void;
 }
@@ -62,4 +55,5 @@ export interface InsertStatusProps {
   status: InsertStatusEnum;
   failMsg: string;
   importingCount: number;
+  fileImport?: boolean;
 }

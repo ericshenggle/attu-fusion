@@ -44,6 +44,16 @@ const collectionTrans = {
   modifyReplicaTooltip: '调整副本数量',
 
   // create dialog
+  restoreBackup: '\u4ece\u5b8c\u6574\u5907\u4efd\u6062\u590d',
+  chooseBackup: '\u9009\u62e9 ZIP \u5907\u4efd',
+  backupSelected: '\u5df2\u9009\u62e9: {{name}} ({{size}})',
+  backupHint: '\u4f1a\u6839\u636e\u5907\u4efd\u6587\u4ef6\u91cd\u5efa\u96c6\u5408\u7ed3\u6784\u548c\u7d22\u5f15\uff0c\u518d\u5206\u6279\u5bfc\u5165\u6570\u636e\uff1b\u5206\u7247\u6570\u548c\u526f\u672c\u6570\u6309\u76ee\u6807\u6570\u636e\u5e93\u914d\u7f6e\u3002',
+  backupShardsNum: '\u76ee\u6807\u5206\u7247\u6570',
+  backupReplicaNum: '\u76ee\u6807\u526f\u672c\u6570',
+  backupConfigRequired: '\u8bf7\u8f93\u5165\u6709\u6548\u7684\u76ee\u6807\u5206\u7247\u6570\u548c\u526f\u672c\u6570\uff08\u81f3\u5c11\u4e3a 1\uff09\u3002',
+  downloadBackup: '\u5bfc\u51fa\u5b8c\u6574\u96c6\u5408\u5907\u4efd',
+  backupRestoreSuccess: '\u5b8c\u6574\u96c6\u5408\u5907\u4efd\u6062\u590d\u6210\u529f',
+  backupRestoreFailed: '\u6062\u590d\u96c6\u5408\u5931\u8d25',
   createTitle: '创建 Collection {{name}}',
   idAndVectorFields: 'ID、向量字段',
   scalarFields: '标量字段',
